@@ -3,6 +3,7 @@ import json
 import os
 import socket
 import struct
+import time
 import warnings
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -13,6 +14,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
+    ChatMemberHandler,
     CommandHandler,
     ContextTypes,
     ConversationHandler,
@@ -41,7 +43,7 @@ if _raw_admins:
 
 SERVER_NAME = os.getenv("SERVER_NAME", "Minecraft Server")
 SERVER_VERSION = os.getenv("SERVER_VERSION", "1.7.10")
-SERVER_IP = os.getenv("SERVER_IP", "127.0.0.1:25565")
+SERVER_IP = os.getenv("SERVER_IP", "holidaycraft.aurorix.pro")
 SERVER_DESCRIPTION = os.getenv(
     "SERVER_DESCRIPTION",
     "Описание сервера не задано. Укажите SERVER_DESCRIPTION в .env",
@@ -52,6 +54,11 @@ RCON_PORT = int(os.getenv("RCON_PORT", "25575"))
 RCON_PASSWORD = os.getenv("RCON_PASSWORD", "")
 
 DATA_FILE = Path(os.getenv("DATA_FILE", "./data.json"))
+
+# Only this group may receive applications. Any other group gets an error.
+_raw_group = os.getenv("GROUP_CHAT_ID", "-5186333101").strip()
+GROUP_CHAT_ID = int(_raw_group) if _raw_group.lstrip("-").isdigit() else 0
+GROUP_ONLY_ERROR = "Бот не для групповых чатов."
 
 
 # --- Simple JSON storage ---
@@ -154,8 +161,18 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    data = query.data or ""
+    chat = update.effective_chat
+
+    # Nickname/password flows must stay in private chat, otherwise the data
+    # would be posted into the group.
+    if chat and chat.type != "private" and data in ("apply", "delacc", "chpass"):
+        await query.answer(
+            "Это действие доступно только в личном чате с ботом.", show_alert=True
+        )
+        return ConversationHandler.END
+
     await query.answer()
-    data = query.data
 
     if data == "about":
         msg = (
@@ -218,12 +235,11 @@ async def apply_why(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     data.setdefault("applications", []).append(app)
     save_data(data)
 
-    # notify admins
-    admin_text = (
+    # notify admins (with password) and the review group (without password)
+    base_text = (
         f"🆕 Заявка #{app_id}\n"
         f"От: {username} (tg_id={tg_id})\n"
         f"Ник: {nick}\n"
-        f"Пароль: {pwd}\n"
         f"Занятия: {why}\n"
     )
     kb = InlineKeyboardMarkup(
@@ -234,11 +250,25 @@ async def apply_why(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             ]
         ]
     )
-    for aid in ADMINS:
+    for aid in sorted(ADMINS):
         try:
-            await context.bot.send_message(chat_id=aid, text=admin_text, reply_markup=kb)
+            await context.bot.send_message(
+                chat_id=aid,
+                text=base_text + f"Пароль: {pwd}\n",
+                reply_markup=kb,
+            )
         except Exception as e:
             print(f"Failed to notify admin {aid}: {e}")
+
+    if GROUP_CHAT_ID:
+        try:
+            await context.bot.send_message(
+                chat_id=GROUP_CHAT_ID,
+                text=base_text + "Пароль: скрыт (бот зарегистрирует сам)\n",
+                reply_markup=kb,
+            )
+        except Exception as e:
+            print(f"Failed to send application to group {GROUP_CHAT_ID}: {e}")
 
     await update.message.reply_text(
         "Заявка отправлена! Ожидайте решения администратора. Если заявка не будет принята, бот сообщит.",
@@ -254,16 +284,54 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     return ConversationHandler.END
 
 
+# --- Group chats ---
+async def group_only_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """The bot reviews applications in one group only; others get an error."""
+    chat = update.effective_chat
+    if not chat or chat.type not in ("group", "supergroup"):
+        return
+    if GROUP_CHAT_ID and chat.id == GROUP_CHAT_ID:
+        return
+
+    # Do not spam: warn at most once per 10 minutes per chat.
+    warned = context.bot_data.setdefault("group_warned", {})
+    now = time.monotonic()
+    if now - warned.get(chat.id, 0.0) < 600:
+        return
+    warned[chat.id] = now
+    await update.effective_message.reply_text(GROUP_ONLY_ERROR)
+
+
+async def my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """React to the bot being added to / removed from a group."""
+    chat = update.effective_chat
+    member = update.my_chat_member
+    if not chat or not member or chat.type not in ("group", "supergroup"):
+        return
+    if member.new_chat_member.status not in ("member", "administrator"):
+        return
+    if GROUP_CHAT_ID and chat.id == GROUP_CHAT_ID:
+        await context.bot.send_message(
+            chat.id, "Бот подключён к группе. Сюда будут приходить новые заявки."
+        )
+    else:
+        await context.bot.send_message(chat.id, GROUP_ONLY_ERROR)
+
+
 # --- Admin approve/reject ---
 async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
-    uid = query.from_user.id if query.from_user else 0
-    if uid not in ADMINS:
-        await query.edit_message_text("Нет прав.")
-        return
-
     data = query.data or ""
+    chat = update.effective_chat
+    uid = query.from_user.id if query.from_user else 0
+    is_review_group = bool(GROUP_CHAT_ID) and chat is not None and chat.id == GROUP_CHAT_ID
+
+    # Approve/deny is allowed for private admins and for the review group.
+    if uid not in ADMINS and not is_review_group:
+        await query.answer("Нет прав.", show_alert=True)
+        return
+    await query.answer()
+
     if data.startswith("approve:"):
         app_id = int(data.split(":", 1)[1])
         await do_approve(query, context, app_id)
@@ -468,11 +536,7 @@ def build_app() -> Application:
         builder = builder.proxy(proxy).get_updates_proxy(proxy)
     app = builder.build()
 
-    app.add_handler(CommandHandler("start", start))
-
-    # main menu callbacks
-    app.add_handler(CallbackQueryHandler(on_button, pattern="^(about|apply|delacc|chpass)$"))
-    app.add_handler(CallbackQueryHandler(admin_callback, pattern="^(approve|reject):"))
+    app.add_handler(CommandHandler("start", start, filters=filters.ChatType.PRIVATE))
 
     # application conversation
     conv_apply = ConversationHandler(
@@ -484,9 +548,6 @@ def build_app() -> Application:
         },
         fallbacks=[CommandHandler("cancel", cancel)],
     )
-    # Note: entry point already handled above via CallbackQueryHandler in main; easier to also handle via messages after pressing button
-    # But in our flow we edit message then wait for text — so we need a different approach. Simpler: use commands or handle states globally.
-    # For simplicity, register conv_apply and also allow starting from button by storing state; but easier: handle in a single flow.
     app.add_handler(conv_apply)
 
     conv_del = ConversationHandler(
@@ -507,6 +568,17 @@ def build_app() -> Application:
         fallbacks=[CommandHandler("cancel", cancel)],
     )
     app.add_handler(conv_cp)
+
+    # "О сервере" button and admin approve/reject buttons.
+    # NOTE: these must be registered AFTER the conversations, otherwise a
+    # generic CallbackQueryHandler swallows "apply"/"delacc"/"chpass" and the
+    # conversation never starts (the bot then ignores the nickname).
+    app.add_handler(CallbackQueryHandler(on_button, pattern="^about$"))
+    app.add_handler(CallbackQueryHandler(admin_callback, pattern="^(approve|reject):"))
+
+    # The bot works only in the allowed review group; warn in other groups.
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS, group_only_guard))
+    app.add_handler(ChatMemberHandler(my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
 
     return app
 
