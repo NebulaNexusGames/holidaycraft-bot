@@ -299,6 +299,7 @@ async def group_only_guard(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if now - warned.get(chat.id, 0.0) < 600:
         return
     warned[chat.id] = now
+    print(f"Group chat id={chat.id} title={chat.title!r}; expected GROUP_CHAT_ID={GROUP_CHAT_ID}")
     await update.effective_message.reply_text(GROUP_ONLY_ERROR)
 
 
