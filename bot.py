@@ -58,6 +58,9 @@ _raw_group = os.getenv("GROUP_CHAT_ID", "-5186333101").strip()
 GROUP_CHAT_ID = int(_raw_group) if _raw_group.lstrip("-").isdigit() else 0
 GROUP_ONLY_ERROR = "Бот не для групповых чатов."
 
+# Меняется при каждом обновлении кода — по нему видно, какая копия бота отвечает.
+BOT_BUILD = "2026-12-10-2"
+
 
 # --- Simple JSON storage ---
 
@@ -208,6 +211,10 @@ async def private_fallback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         "Не понял. Нажмите /start, чтобы открыть меню.",
         reply_markup=main_keyboard(),
     )
+
+
+async def version_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(f"Версия бота: {BOT_BUILD}")
 
 
 # --- Application flow ---
@@ -486,16 +493,16 @@ async def cp_new_received(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def on_startup(app: Application) -> None:
     me = await app.bot.get_me()
-    print(f"Бот @{me.username} запущен, ожидаю сообщения...")
+    print(f"Бот @{me.username} запущен (сборка {BOT_BUILD}), ожидаю сообщения...")
 
 
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
     err = context.error
     if isinstance(err, Conflict):
         print(
-            "ВНИМАНИЕ: этот бот уже запущен где-то ещё (Bothost, другой ПК). "
-            "Telegram не даёт двум копиям работать одновременно — "
-            "остановите один экземпляр."
+            f"[{BOT_BUILD}] ВНИМАНИЕ: этот бот уже запущен где-то ещё "
+            "(Bothost, другой ПК, старая копия). Telegram не даёт двум копиям "
+            "работать одновременно — остановите один экземпляр."
         )
         return
     print("Ошибка при обработке сообщения:", repr(err))
@@ -519,6 +526,7 @@ def build_app() -> Application:
 
     # /start — только в личке; в группах им занимается group_only_guard.
     app.add_handler(CommandHandler("start", start, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("version", version_cmd, filters=filters.ChatType.PRIVATE))
 
     conv_apply = ConversationHandler(
         entry_points=[CallbackQueryHandler(on_button, pattern="^apply$")],
@@ -568,7 +576,7 @@ def build_app() -> Application:
 
 def main() -> None:
     app = build_app()
-    print("Bot starting...")
+    print(f"Bot starting... (build {BOT_BUILD})")
 
     # Python 3.12+ не создаёт event loop сам, а PTB 21.7 на это рассчитывает.
     try:
