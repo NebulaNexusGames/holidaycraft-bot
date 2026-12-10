@@ -38,29 +38,7 @@ python bot.py
 
 Держите запущенным сервер Minecraft и включённым RCON (`enable-rcon=true` в `server.properties`).
 
-## Прокси (если Telegram API недоступен)
-
-Если при запуске бот падает с `telegram.error.TimedOut` / `httpx.ConnectTimeout`, значит нет доступа к `api.telegram.org`. Укажите прокси в `.env`:
-
-```
-PROXY_URL=socks5://127.0.0.1:1080
-# или
-PROXY_URL=http://user:pass@host:port
-```
-
-Поддерживаются `http://`, `https://`, `socks5://`, `socks5h://` (для SOCKS установлен `socksio`). Если `PROXY_URL` пустой, бот подключается напрямую.
-
-## Если провайдер блокирует IP Telegram
-
-Симптом: `httpx.ConnectError: All connection attempts failed` или `TimedOut`, хотя интернет есть. DNS `api.telegram.org` может отдавать заблокированный IP.
-
-На Windows можно прописать рабочий IP в hosts (файл `C:\Windows\System32\drivers\etc\hosts`, нужны права администратора):
-
-```
-149.154.167.220 api.telegram.org
-```
-
-После этого выполните `ipconfig /flushdns`. Бот при старте сам проверяет доступные IP и печатает выбранный (`Telegram API IP: ...`); при необходимости можно зафиксировать IP через `TELEGRAM_API_IP` в `.env`.
+Бот подключается к Telegram напрямую, без прокси и без выбора IP. Если соединения нет, проверьте интернет и системное время.
 
 ## Данные
 
