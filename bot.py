@@ -18,6 +18,7 @@ from telegram.ext import (
     ContextTypes,
     ConversationHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -214,7 +215,30 @@ async def private_fallback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 
 async def version_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(f"Версия бота: {BOT_BUILD}")
+    chat = update.effective_chat
+    await update.message.reply_text(
+        f"Версия бота: {BOT_BUILD}\n"
+        f"Чат: {getattr(chat, 'type', '?')} ({getattr(chat, 'id', '?')})"
+    )
+
+
+async def log_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Печатает входящие апдейты в консоль — видно, доходят ли они до бота."""
+    chat = update.effective_chat
+    user = update.effective_user
+    if update.callback_query is not None:
+        what = f"callback {update.callback_query.data!r}"
+    elif update.message is not None:
+        text = update.message.text or ""
+        what = f"text {text!r}" if text else "message"
+    elif update.my_chat_member is not None:
+        what = "my_chat_member"
+    else:
+        what = "other"
+    print(
+        f"[{BOT_BUILD}] update: chat={getattr(chat, 'id', None)} "
+        f"type={getattr(chat, 'type', None)} user={getattr(user, 'id', None)} {what}"
+    )
 
 
 # --- Application flow ---
@@ -523,6 +547,9 @@ def build_app() -> Application:
         .post_init(on_startup)
         .build()
     )
+
+    # Log every incoming update before any other handler.
+    app.add_handler(TypeHandler(Update, log_update), group=-1)
 
     # /start — только в личке; в группах им занимается group_only_guard.
     app.add_handler(CommandHandler("start", start, filters=filters.ChatType.PRIVATE))

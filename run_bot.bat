@@ -1,5 +1,11 @@
 @echo off
+title HolidayCraft Bot
 cd /d "%~dp0"
-call .venv\bin\Activate.bat
-python bot.py
+
+if exist ".venv\bin\python.exe" (
+    ".venv\bin\python.exe" -u bot.py
+) else (
+    python -u bot.py
+)
+
 pause
